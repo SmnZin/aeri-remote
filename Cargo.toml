@@ -1,0 +1,36 @@
+[package]
+name = "aeri-remote"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight remote control bridge and iPhone PWA for Aeri (ytm-rs)"
+license = "MIT"
+
+[[bin]]
+name = "aeri-remote"
+path = "src/main.rs"
+
+[[bin]]
+name = "aeri-launcher"
+path = "src/launcher.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+local-ip-address = "0.6"
+qrcode = { version = "0.14", default-features = false }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "signal", "macros"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "signal", "macros", "io-util"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

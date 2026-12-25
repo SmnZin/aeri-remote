@@ -1,0 +1,14 @@
+# Cargo build output
+/target/
+
+# Local runtime state & user configuration
+aeri-remote-token.txt
+aeri-remote-genres.json
+aeri-launcher.txt
+*.log
+*.db
+*.db-wal
+*.db-shm
+
+# Packaged archives
+*.zip
