@@ -1,3 +1,9 @@
+mod auth;
+
+use auth::{
+    build_set_cookie_header, check_browser_origin, is_authorized, limit_failed_auth, tokens_match,
+    unauthorized, url_encode_component, valid_token_from_request, AuthRateLimit,
+};
 use std::time::Duration;
 
 use axum::{
@@ -7,6 +13,7 @@ use axum::{
         Path, Query, State,
     },
     http::{header, HeaderMap, StatusCode},
+    middleware,
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
@@ -14,14 +21,17 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::genres::{GenreStore, TrackEntry};
+use crate::genres::{GenreError, GenreStore, TrackEntry};
 use crate::protocol::{extract_video_id, validate_and_normalize_cmd};
 use crate::upstream::{SendCmdError, UpstreamHandle};
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
+const STYLE_CSS: &str = include_str!("../assets/style.css");
+const APP_JS: &str = include_str!("../assets/app.js");
+const SERVICE_WORKER: &str = include_str!("../assets/sw.js");
+const OFFLINE_HTML: &str = include_str!("../assets/offline.html");
 const MANIFEST_JSON: &str = include_str!("../assets/manifest.webmanifest");
 const ICON_SVG: &str = include_str!("../assets/icon.svg");
-const COOKIE_NAME: &str = "aeri_token";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -38,6 +48,45 @@ pub struct AuthQuery {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(serve_index))
+        .route(
+            "/style.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    STYLE_CSS,
+                )
+            }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    APP_JS,
+                )
+            }),
+        )
+        .route(
+            "/sw.js",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-cache"),
+                    ],
+                    SERVICE_WORKER,
+                )
+            }),
+        )
+        .route(
+            "/offline.html",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    OFFLINE_HTML,
+                )
+            }),
+        )
         .route("/manifest.webmanifest", get(serve_manifest))
         .route("/icon.svg", get(serve_icon))
         .route("/ws", get(ws_handler))
@@ -57,72 +106,12 @@ pub fn router(state: AppState) -> Router {
             delete(delete_genre_track),
         )
         .route("/api/randomize", post(post_randomize))
+        .layer(middleware::from_fn(check_browser_origin))
+        .layer(middleware::from_fn_with_state(
+            AuthRateLimit::default(),
+            limit_failed_auth,
+        ))
         .with_state(state)
-}
-
-fn url_encode_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            const HEX: &[u8; 16] = b"0123456789ABCDEF";
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0F) as usize] as char);
-        }
-    }
-    out
-}
-
-fn is_cookie_safe(token: &str) -> bool {
-    !token.is_empty()
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_graphic() && !matches!(b, b';' | b'"' | b'\\' | b','))
-}
-
-fn build_set_cookie_header(token: &str) -> Option<axum::http::HeaderValue> {
-    if !is_cookie_safe(token) {
-        return None;
-    }
-    let val = format!("{COOKIE_NAME}={token}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax");
-    axum::http::HeaderValue::from_str(&val).ok()
-}
-
-fn extract_cookie_token(headers: &HeaderMap) -> Option<&str> {
-    for val in headers.get_all(header::COOKIE) {
-        let Ok(raw) = val.to_str() else { continue };
-        for part in raw.split(';') {
-            let trimmed = part.trim();
-            if let Some(rest) = trimmed.strip_prefix(COOKIE_NAME) {
-                if let Some(token) = rest.strip_prefix('=') {
-                    return Some(token.trim());
-                }
-            }
-        }
-    }
-    None
-}
-
-fn valid_token_from_request<'a>(
-    expected: &'a Option<String>,
-    headers: &HeaderMap,
-    query: &AuthQuery,
-) -> Option<&'a str> {
-    let expected = expected.as_deref()?;
-
-    if let Some(q_token) = query.token.as_deref() {
-        if tokens_match(expected, q_token) {
-            return Some(expected);
-        }
-    }
-    if let Some(c_token) = extract_cookie_token(headers) {
-        if tokens_match(expected, c_token) {
-            return Some(expected);
-        }
-    }
-    None
 }
 
 async fn serve_index(
@@ -139,7 +128,14 @@ async fn serve_index(
         INDEX_HTML.to_owned()
     };
 
-    let mut resp = ([(header::CACHE_CONTROL, "no-store")], Html(body)).into_response();
+    let mut resp = (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        Html(body),
+    )
+        .into_response();
     if let Some(tok) = matched {
         if let Some(cookie) = build_set_cookie_header(tok) {
             resp.headers_mut().append(header::SET_COOKIE, cookie);
@@ -198,56 +194,6 @@ async fn serve_icon() -> impl IntoResponse {
         ],
         ICON_SVG,
     )
-}
-
-fn tokens_match(expected: &str, provided: &str) -> bool {
-    let a = expected.as_bytes();
-    let b = provided.as_bytes();
-    let mut diff = a.len() ^ b.len();
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= (x ^ y) as usize;
-    }
-    diff == 0
-}
-
-fn is_authorized(expected: &Option<String>, headers: &HeaderMap, query: &AuthQuery) -> bool {
-    let Some(expected) = expected.as_deref() else {
-        return true;
-    };
-
-    if let Some(auth_val) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(bearer) = auth_val
-            .strip_prefix("Bearer ")
-            .or_else(|| auth_val.strip_prefix("bearer "))
-        {
-            return tokens_match(expected, bearer.trim());
-        }
-    }
-
-    if let Some(q_token) = query.token.as_deref() {
-        if tokens_match(expected, q_token) {
-            return true;
-        }
-    }
-
-    if let Some(c_token) = extract_cookie_token(headers) {
-        if tokens_match(expected, c_token) {
-            return true;
-        }
-    }
-
-    false
-}
-
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(json!({ "ok": false, "error": "token inválido o faltante" })),
-    )
-        .into_response()
 }
 
 async fn get_state(
@@ -409,6 +355,20 @@ async fn get_genres(
     (StatusCode::OK, Json(state.genres.summary())).into_response()
 }
 
+fn genre_error_response(error: GenreError, invalid_status: StatusCode) -> Response {
+    let (status, message) = match error {
+        GenreError::Invalid(message) => (invalid_status, message),
+        GenreError::Persistence(error) => {
+            eprintln!("No se pudieron guardar los géneros: {error}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "No se pudieron guardar los géneros",
+            )
+        }
+    };
+    (status, Json(json!({ "ok": false, "error": message }))).into_response()
+}
+
 async fn post_create_genre(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -430,11 +390,7 @@ async fn post_create_genre(
         .create_genre(&payload.name, payload.color.as_deref())
     {
         Ok(genre) => (StatusCode::OK, Json(json!({ "ok": true, "genre": genre }))).into_response(),
-        Err(msg) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": msg })),
-        )
-            .into_response(),
+        Err(error) => genre_error_response(error, StatusCode::BAD_REQUEST),
     }
 }
 
@@ -447,14 +403,14 @@ async fn delete_genre(
     if !is_authorized(&state.token, &headers, &query) {
         return unauthorized();
     }
-    if state.genres.delete_genre(&id) {
-        (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
-    } else {
-        (
+    match state.genres.delete_genre(&id) {
+        Ok(true) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "género no encontrado" })),
         )
-            .into_response()
+            .into_response(),
+        Err(error) => genre_error_response(error, StatusCode::NOT_FOUND),
     }
 }
 
@@ -525,11 +481,7 @@ async fn post_add_genre_track(
             Json(json!({ "ok": true, "added": added, "track": track })),
         )
             .into_response(),
-        Err(msg) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": msg })),
-        )
-            .into_response(),
+        Err(error) => genre_error_response(error, StatusCode::NOT_FOUND),
     }
 }
 
@@ -544,11 +496,7 @@ async fn delete_genre_track(
     }
     match state.genres.remove_track(&genre_id, &track_id) {
         Ok(_) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
-        Err(msg) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": msg })),
-        )
-            .into_response(),
+        Err(error) => genre_error_response(error, StatusCode::NOT_FOUND),
     }
 }
 
@@ -841,7 +789,44 @@ mod tests {
     use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
     use tokio_tungstenite::tungstenite::Message as TMessage;
 
+    use super::auth::same_origin_or_absent;
     use crate::upstream::spawn_upstream;
+    use std::net::SocketAddr;
+    use std::time::Instant;
+
+    #[test]
+    fn browser_origin_must_match_host() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "music.example:8765".parse().unwrap());
+        assert!(same_origin_or_absent(&headers));
+        headers.insert(
+            header::ORIGIN,
+            "https://music.example:8765".parse().unwrap(),
+        );
+        assert!(same_origin_or_absent(&headers));
+        for origin in [
+            "https://evil.example:8765",
+            "null",
+            "https://music.example:8765/path",
+        ] {
+            headers.insert(header::ORIGIN, origin.parse().unwrap());
+            assert!(!same_origin_or_absent(&headers), "{origin}");
+        }
+    }
+
+    #[test]
+    fn failed_auth_is_limited_per_peer_and_expires() {
+        let limiter = AuthRateLimit::default();
+        let ip = "192.0.2.1".parse().unwrap();
+        let other = "192.0.2.2".parse().unwrap();
+        let now = Instant::now();
+        for _ in 0..10 {
+            assert!(limiter.update(ip, true, now));
+        }
+        assert!(!limiter.update(ip, false, now));
+        assert!(limiter.update(other, false, now));
+        assert!(limiter.update(ip, false, now + Duration::from_secs(60)));
+    }
 
     #[allow(clippy::result_large_err)]
     fn reject_origin(req: &Request, resp: Response) -> Result<Response, ErrorResponse> {
@@ -933,7 +918,11 @@ mod tests {
             genres: genres.clone(),
         });
         let server_task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
 
         // 1. Unauthorized REST and WS must return 401.
@@ -948,6 +937,19 @@ mod tests {
             .await
             .expect_err("wrong token must be rejected");
         assert!(ws_unauth.to_string().contains("401"), "{ws_unauth}");
+
+        let (head, _) = http_request(
+            addr,
+            "POST /api/toggle HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nCookie: aeri_token=secret123\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+        let (head, _) = http_request(
+            addr,
+            "GET /ws?token=secret123 HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 403"), "{head}");
 
         // 2. Authorized GET /api/state returns connected snapshot.
         let (head, body) = http_request(
@@ -1200,6 +1202,21 @@ mod tests {
         )
         .await;
         assert!(head.starts_with("HTTP/1.1 503"), "{head}");
+
+        for _ in 0..8 {
+            let (head, _) = http_request(
+                addr,
+                "GET /api/state?token=wrong HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+        }
+        let (head, _) = http_request(
+            addr,
+            "GET /api/state?token=secret123 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 429"), "{head}");
 
         let _ = ws.close(None).await;
         server_task.abort();
