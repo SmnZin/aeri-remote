@@ -118,9 +118,7 @@ fn main() {
     };
 
     let Some(remote_exe) = find_remote_exe(&dir) else {
-        show_error(
-            "No se encontró aeri-remote.exe en la misma carpeta que aeri-launcher.exe.",
-        );
+        show_error("No se encontró aeri-remote.exe en la misma carpeta que aeri-launcher.exe.");
         std::process::exit(1);
     };
 

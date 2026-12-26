@@ -325,9 +325,13 @@ mod tests {
 
     #[test]
     fn enqueue_extracts_ids_from_urls() {
-        assert_eq!(extract_video_id("dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
         assert_eq!(
-            extract_video_id("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVM").as_deref(),
+            extract_video_id("dQw4w9WgXcQ").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            extract_video_id("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVM")
+                .as_deref(),
             Some("dQw4w9WgXcQ")
         );
         assert_eq!(
@@ -343,7 +347,9 @@ mod tests {
             Some("dQw4w9WgXcQ")
         );
         assert_eq!(
-            parse(r#"{"cmd":"enqueue","value":"https://music.youtube.com/watch?v=dQw4w9WgXcQ","next":true}"#),
+            parse(
+                r#"{"cmd":"enqueue","value":"https://music.youtube.com/watch?v=dQw4w9WgXcQ","next":true}"#
+            ),
             Some(json!({ "cmd": "enqueue", "value": "dQw4w9WgXcQ", "next": true }))
         );
         assert_eq!(
