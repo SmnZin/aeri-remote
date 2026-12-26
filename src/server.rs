@@ -86,9 +86,7 @@ fn build_set_cookie_header(token: &str) -> Option<axum::http::HeaderValue> {
     if !is_cookie_safe(token) {
         return None;
     }
-    let val = format!(
-        "{COOKIE_NAME}={token}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"
-    );
+    let val = format!("{COOKIE_NAME}={token}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax");
     axum::http::HeaderValue::from_str(&val).ok()
 }
 
@@ -161,7 +159,10 @@ async fn serve_manifest(
         let Ok(mut val) = serde_json::from_str::<serde_json::Value>(MANIFEST_JSON) else {
             return (
                 [
-                    (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
+                    (
+                        header::CONTENT_TYPE,
+                        "application/manifest+json; charset=utf-8",
+                    ),
                     (header::CACHE_CONTROL, "no-store"),
                 ],
                 MANIFEST_JSON.to_owned(),
@@ -169,7 +170,8 @@ async fn serve_manifest(
                 .into_response();
         };
         val["start_url"] = json!(start_url);
-        let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| MANIFEST_JSON.to_owned());
+        let rendered =
+            serde_json::to_string_pretty(&val).unwrap_or_else(|_| MANIFEST_JSON.to_owned());
         ("no-store", rendered)
     } else {
         ("no-store", MANIFEST_JSON.to_owned())
@@ -177,7 +179,10 @@ async fn serve_manifest(
 
     (
         [
-            (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
+            (
+                header::CONTENT_TYPE,
+                "application/manifest+json; charset=utf-8",
+            ),
             (header::CACHE_CONTROL, cache_control),
         ],
         body,
@@ -508,10 +513,7 @@ async fn post_add_genre_track(
         };
         TrackEntry {
             id: id.clone(),
-            title: payload
-                .title
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(id),
+            title: payload.title.filter(|s| !s.trim().is_empty()).unwrap_or(id),
             artist: payload.artist.unwrap_or_default(),
             cover_url: payload.cover_url,
         }
@@ -550,7 +552,11 @@ async fn delete_genre_track(
     }
 }
 
-async fn clear_after_and_jump(upstream: &UpstreamHandle, sub: &mut tokio::sync::watch::Receiver<crate::protocol::BridgeEvent>, target_id: &str) {
+async fn clear_after_and_jump(
+    upstream: &UpstreamHandle,
+    sub: &mut tokio::sync::watch::Receiver<crate::protocol::BridgeEvent>,
+    target_id: &str,
+) {
     // Remove all trailing songs behind target_id in descending index order BEFORE jumping,
     // so when Aeri runs start_current() on target_id, queue.at_end() is true and Aeri
     // immediately triggers top_up() -> ask_radio(target_id) for the NEW genre.
@@ -599,7 +605,10 @@ async fn clear_after_and_jump(upstream: &UpstreamHandle, sub: &mut tokio::sync::
             if remaining.is_zero() {
                 break;
             }
-            if tokio::time::timeout(remaining, sub.changed()).await.is_err() {
+            if tokio::time::timeout(remaining, sub.changed())
+                .await
+                .is_err()
+            {
                 break;
             }
             let cur = sub.borrow();
@@ -610,7 +619,11 @@ async fn clear_after_and_jump(upstream: &UpstreamHandle, sub: &mut tokio::sync::
             let Some(target) = snap.up_next.iter().find(|q| q.id == target_id) else {
                 return;
             };
-            let trailing_count = snap.up_next.iter().filter(|q| q.index > target.index).count();
+            let trailing_count = snap
+                .up_next
+                .iter()
+                .filter(|q| q.index > target.index)
+                .count();
             let last_still_there = snap
                 .up_next
                 .iter()
@@ -684,7 +697,10 @@ async fn enqueue_and_jump(upstream: UpstreamHandle, target_id: String) {
                 clear_after_and_jump(&upstream, &mut sub, &target).await;
                 return;
             }
-            if tokio::time::timeout(remaining, sub.changed()).await.is_err() {
+            if tokio::time::timeout(remaining, sub.changed())
+                .await
+                .is_err()
+            {
                 return;
             }
         }
@@ -908,10 +924,8 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let tmp_genres = std::env::temp_dir().join(format!(
-            "aeri-remote-srv-test-{}.json",
-            std::process::id()
-        ));
+        let tmp_genres =
+            std::env::temp_dir().join(format!("aeri-remote-srv-test-{}.json", std::process::id()));
         let genres = GenreStore::load_at(tmp_genres.clone(), None);
         let app = router(AppState {
             upstream: upstream.clone(),
@@ -954,7 +968,8 @@ mod tests {
         .await;
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
         assert!(
-            head.to_ascii_lowercase().contains("set-cookie: aeri_token=secret123"),
+            head.to_ascii_lowercase()
+                .contains("set-cookie: aeri_token=secret123"),
             "expected Set-Cookie header: {head}"
         );
         assert!(
@@ -991,23 +1006,31 @@ mod tests {
         assert_eq!(v["connected"], true);
 
         // 3. Authorized WS receives initial snapshot, live update, and forwards commands.
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=secret123"))
-            .await
-            .unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=secret123"))
+                .await
+                .unwrap();
 
         let msg = ws.next().await.unwrap().unwrap();
-        let TMessage::Text(first) = msg else { panic!("expected text frame") };
+        let TMessage::Text(first) = msg else {
+            panic!("expected text frame")
+        };
         let v: Value = serde_json::from_str(first.as_str()).unwrap();
         assert_eq!(v["connected"], true);
         assert_eq!(v["state"]["artist"], "Artist 1");
 
         // Send restart -> normalized to seek: 0
-        ws.send(TMessage::text(r#"{"cmd":"restart"}"#)).await.unwrap();
+        ws.send(TMessage::text(r#"{"cmd":"restart"}"#))
+            .await
+            .unwrap();
         let got = tokio::time::timeout(Duration::from_secs(2), cmd_rx.recv())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), json!({ "cmd": "seek", "value": 0 }));
+        assert_eq!(
+            serde_json::from_str::<Value>(&got).unwrap(),
+            json!({ "cmd": "seek", "value": 0 })
+        );
 
         // Send enqueue with full YouTube Music URL -> normalized to 11-char ID
         ws.send(TMessage::text(
@@ -1034,7 +1057,9 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        let TMessage::Text(updated) = msg else { panic!("expected updated text frame") };
+        let TMessage::Text(updated) = msg else {
+            panic!("expected updated text frame")
+        };
         let v: Value = serde_json::from_str(updated.as_str()).unwrap();
         assert_eq!(v["state"]["title"], "Track 2");
         assert_eq!(v["state"]["repeat"], "one");
@@ -1050,7 +1075,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), json!({ "cmd": "toggle" }));
+        assert_eq!(
+            serde_json::from_str::<Value>(&got).unwrap(),
+            json!({ "cmd": "toggle" })
+        );
 
         let bad_body = r#"{"cmd":"invalid_cmd"}"#;
         let (head, _) = http_request(

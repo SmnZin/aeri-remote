@@ -298,7 +298,11 @@ fn save_genres(path: &Path, genres: &[GenreBucket]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    std::fs::write(path, json)
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, path)
 }
 
 const PALETTE: &[&str] = &[
@@ -325,7 +329,12 @@ impl GenreStore {
     }
 
     pub fn history_status(&self) -> (Option<String>, usize) {
-        let path = self.inner.lock().unwrap().history_db.clone();
+        let path = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .history_db
+            .clone();
         match path {
             Some(p) => {
                 let count = query_history_count(&p);
@@ -337,7 +346,7 @@ impl GenreStore {
 
     pub fn summary(&self) -> GenresResponse {
         let (genres, history_db, last_genre_id) = {
-            let inner = self.inner.lock().unwrap();
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let summaries = inner
                 .genres
                 .iter()
@@ -349,7 +358,11 @@ impl GenreStore {
                     tracks: g.tracks.clone(),
                 })
                 .collect();
-            (summaries, inner.history_db.clone(), inner.last_genre_id.clone())
+            (
+                summaries,
+                inner.history_db.clone(),
+                inner.last_genre_id.clone(),
+            )
         };
 
         let (history_available, history_count, history_path) = match history_db {
@@ -369,13 +382,17 @@ impl GenreStore {
         }
     }
 
-    pub fn create_genre(&self, name: &str, color: Option<&str>) -> Result<GenreBucket, &'static str> {
+    pub fn create_genre(
+        &self,
+        name: &str,
+        color: Option<&str>,
+    ) -> Result<GenreBucket, &'static str> {
         let clean_name = name.trim();
         if clean_name.is_empty() || clean_name.chars().count() > 28 {
             return Err("El nombre del género debe tener entre 1 y 28 caracteres");
         }
 
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.genres.len() >= MAX_GENRES {
             return Err("Máximo 10 géneros para mantener cómoda la rueda");
         }
@@ -409,7 +426,7 @@ impl GenreStore {
     }
 
     pub fn delete_genre(&self, genre_id: &str) -> bool {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let before = inner.genres.len();
         inner.genres.retain(|g| g.id != genre_id);
         let removed = inner.genres.len() < before;
@@ -423,7 +440,7 @@ impl GenreStore {
     }
 
     pub fn add_track(&self, genre_id: &str, track: TrackEntry) -> Result<bool, &'static str> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(bucket) = inner.genres.iter_mut().find(|g| g.id == genre_id) else {
             return Err("Género no encontrado");
         };
@@ -436,7 +453,7 @@ impl GenreStore {
     }
 
     pub fn remove_track(&self, genre_id: &str, track_id: &str) -> Result<bool, &'static str> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(bucket) = inner.genres.iter_mut().find(|g| g.id == genre_id) else {
             return Err("Género no encontrado");
         };
@@ -457,7 +474,7 @@ impl GenreStore {
         current_song_id: Option<&str>,
     ) -> Result<PickedTrack, &'static str> {
         let (target_req, history_db, picked_from_bucket) = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
             if requested_genre == Some(HISTORY_GENRE_ID) {
                 (Some(HISTORY_GENRE_ID), inner.history_db.clone(), None)
@@ -491,9 +508,15 @@ impl GenreStore {
                     let different: Vec<usize> = non_empty
                         .iter()
                         .copied()
-                        .filter(|&i| inner.last_genre_id.as_deref() != Some(inner.genres[i].id.as_str()))
+                        .filter(|&i| {
+                            inner.last_genre_id.as_deref() != Some(inner.genres[i].id.as_str())
+                        })
                         .collect();
-                    let pool = if !different.is_empty() { &different } else { &non_empty };
+                    let pool = if !different.is_empty() {
+                        &different
+                    } else {
+                        &non_empty
+                    };
                     let idx = pool[random_index(pool.len())];
                     let bucket = &inner.genres[idx];
                     let track = pick_track_avoiding(&bucket.tracks, current_song_id);
@@ -524,7 +547,10 @@ impl GenreStore {
             let Some(track) = query_random_history_track(&path, current_song_id) else {
                 return Err("Tu historial (history.db) aún no tiene canciones guardadas.");
             };
-            self.inner.lock().unwrap().last_genre_id = Some(HISTORY_GENRE_ID.to_owned());
+            self.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_genre_id = Some(HISTORY_GENRE_ID.to_owned());
             return Ok(PickedTrack {
                 genre_id: HISTORY_GENRE_ID.into(),
                 genre_name: "Historial".into(),
@@ -631,7 +657,9 @@ mod tests {
         assert!(sum.history_available);
         assert_eq!(sum.history_count, 2);
 
-        let picked = store.pick_random(Some(HISTORY_GENRE_ID), Some("dQw4w9WgXcQ")).unwrap();
+        let picked = store
+            .pick_random(Some(HISTORY_GENRE_ID), Some("dQw4w9WgXcQ"))
+            .unwrap();
         assert_eq!(picked.track.id, "abc12345678");
         assert_eq!(picked.track.artist, "Artist B");
 

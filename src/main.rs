@@ -118,7 +118,9 @@ fn parse_args() -> Result<Option<Config>, String> {
                     .next()
                     .ok_or_else(|| "Falta valor para --upstream".to_owned())?;
                 if !val.starts_with("ws://") && !val.starts_with("wss://") {
-                    return Err(format!("--upstream debe empezar con ws:// o wss:// (recibido '{val}')"));
+                    return Err(format!(
+                        "--upstream debe empezar con ws:// o wss:// (recibido '{val}')"
+                    ));
                 }
                 upstream = val;
             }
@@ -133,7 +135,9 @@ fn parse_args() -> Result<Option<Config>, String> {
                 token = Some(trimmed);
             }
             other => {
-                return Err(format!("Opción desconocida: {other}. Usa --help para ver las opciones."));
+                return Err(format!(
+                    "Opción desconocida: {other}. Usa --help para ver las opciones."
+                ));
             }
         }
     }
