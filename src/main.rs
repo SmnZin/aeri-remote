@@ -364,9 +364,12 @@ async fn main() {
         genres,
     });
 
-    if let Err(e) = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal(auto_exit))
-        .await
+    if let Err(e) = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal(auto_exit))
+    .await
     {
         eprintln!("Error en el servidor HTTP: {e}");
         std::process::exit(1);

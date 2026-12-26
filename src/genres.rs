@@ -69,6 +69,18 @@ pub struct GenreStore {
     inner: Arc<Mutex<StoreInner>>,
 }
 
+#[derive(Debug)]
+pub enum GenreError {
+    Invalid(&'static str),
+    Persistence(std::io::Error),
+}
+
+impl From<std::io::Error> for GenreError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Persistence(error)
+    }
+}
+
 struct StoreInner {
     file_path: PathBuf,
     history_db: Option<PathBuf>,
@@ -272,13 +284,11 @@ fn query_random_history_track(path: &Path, exclude_id: Option<&str>) -> Option<T
 fn load_genres(path: &Path) -> Vec<GenreBucket> {
     match std::fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<PersistedData>(&raw) {
-            Ok(data) if !data.genres.is_empty() => data.genres,
-            Ok(_) => default_genres(),
+            Ok(data) => data.genres,
             Err(_) => {
                 // Also support legacy/bare array format if edited manually.
                 serde_json::from_str::<Vec<GenreBucket>>(&raw)
                     .ok()
-                    .filter(|v| !v.is_empty())
                     .unwrap_or_else(default_genres)
             }
         },
@@ -296,7 +306,9 @@ fn save_genres(path: &Path, genres: &[GenreBucket]) -> std::io::Result<()> {
     };
     let json = serde_json::to_string_pretty(&data)?;
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
@@ -382,24 +394,26 @@ impl GenreStore {
         }
     }
 
-    pub fn create_genre(
-        &self,
-        name: &str,
-        color: Option<&str>,
-    ) -> Result<GenreBucket, &'static str> {
+    pub fn create_genre(&self, name: &str, color: Option<&str>) -> Result<GenreBucket, GenreError> {
         let clean_name = name.trim();
         if clean_name.is_empty() || clean_name.chars().count() > 28 {
-            return Err("El nombre del género debe tener entre 1 y 28 caracteres");
+            return Err(GenreError::Invalid(
+                "El nombre del género debe tener entre 1 y 28 caracteres",
+            ));
         }
 
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.genres.len() >= MAX_GENRES {
-            return Err("Máximo 10 géneros para mantener cómoda la rueda");
+            return Err(GenreError::Invalid(
+                "Máximo 10 géneros para mantener cómoda la rueda",
+            ));
         }
 
         let base_id = slugify(clean_name);
         if base_id == HISTORY_GENRE_ID {
-            return Err("Ese nombre está reservado para el historial");
+            return Err(GenreError::Invalid(
+                "Ese nombre está reservado para el historial",
+            ));
         }
         let mut id = base_id.clone();
         let mut suffix = 2;
@@ -420,48 +434,56 @@ impl GenreStore {
             color: picked_color,
             tracks: Vec::new(),
         };
-        inner.genres.push(bucket.clone());
-        let _ = save_genres(&inner.file_path, &inner.genres);
+        let mut genres = inner.genres.clone();
+        genres.push(bucket.clone());
+        save_genres(&inner.file_path, &genres)?;
+        inner.genres = genres;
         Ok(bucket)
     }
 
-    pub fn delete_genre(&self, genre_id: &str) -> bool {
+    pub fn delete_genre(&self, genre_id: &str) -> Result<bool, GenreError> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let before = inner.genres.len();
-        inner.genres.retain(|g| g.id != genre_id);
-        let removed = inner.genres.len() < before;
+        let mut genres = inner.genres.clone();
+        let before = genres.len();
+        genres.retain(|g| g.id != genre_id);
+        let removed = genres.len() < before;
         if removed {
+            save_genres(&inner.file_path, &genres)?;
+            inner.genres = genres;
             if inner.last_genre_id.as_deref() == Some(genre_id) {
                 inner.last_genre_id = None;
             }
-            let _ = save_genres(&inner.file_path, &inner.genres);
         }
-        removed
+        Ok(removed)
     }
 
-    pub fn add_track(&self, genre_id: &str, track: TrackEntry) -> Result<bool, &'static str> {
+    pub fn add_track(&self, genre_id: &str, track: TrackEntry) -> Result<bool, GenreError> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(bucket) = inner.genres.iter_mut().find(|g| g.id == genre_id) else {
-            return Err("Género no encontrado");
+        let mut genres = inner.genres.clone();
+        let Some(bucket) = genres.iter_mut().find(|g| g.id == genre_id) else {
+            return Err(GenreError::Invalid("Género no encontrado"));
         };
         if bucket.tracks.iter().any(|t| t.id == track.id) {
             return Ok(false);
         }
         bucket.tracks.push(track);
-        let _ = save_genres(&inner.file_path, &inner.genres);
+        save_genres(&inner.file_path, &genres)?;
+        inner.genres = genres;
         Ok(true)
     }
 
-    pub fn remove_track(&self, genre_id: &str, track_id: &str) -> Result<bool, &'static str> {
+    pub fn remove_track(&self, genre_id: &str, track_id: &str) -> Result<bool, GenreError> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(bucket) = inner.genres.iter_mut().find(|g| g.id == genre_id) else {
-            return Err("Género no encontrado");
+        let mut genres = inner.genres.clone();
+        let Some(bucket) = genres.iter_mut().find(|g| g.id == genre_id) else {
+            return Err(GenreError::Invalid("Género no encontrado"));
         };
         let before = bucket.tracks.len();
         bucket.tracks.retain(|t| t.id != track_id);
         let removed = bucket.tracks.len() < before;
         if removed {
-            let _ = save_genres(&inner.file_path, &inner.genres);
+            save_genres(&inner.file_path, &genres)?;
+            inner.genres = genres;
         }
         Ok(removed)
     }
@@ -627,6 +649,34 @@ mod tests {
         assert_eq!(dnb.tracks[0].title, "DnB 1");
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn failed_write_does_not_change_genres() {
+        let parent = temp_path("not-a-directory");
+        std::fs::write(&parent, "file").unwrap();
+        let store = GenreStore::load_at(parent.join("genres.json"), None);
+        let before = store.summary().genres.len();
+        assert!(matches!(
+            store.create_genre("Nuevo", None),
+            Err(GenreError::Persistence(_))
+        ));
+        assert_eq!(store.summary().genres.len(), before);
+        std::fs::remove_file(parent).unwrap();
+    }
+
+    #[test]
+    fn deleting_all_genres_stays_empty_after_reload() {
+        let path = temp_path("empty.json");
+        let store = GenreStore::load_at(path.clone(), None);
+        for genre in store.summary().genres {
+            assert!(store.delete_genre(&genre.id).unwrap());
+        }
+        assert!(GenreStore::load_at(path.clone(), None)
+            .summary()
+            .genres
+            .is_empty());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
